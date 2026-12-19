@@ -1,0 +1,35 @@
+{
+  "name": "beliefstate-credit-agent",
+  "version": "1.0.0",
+  "description": "Open-source AI Private-Credit, BDC & Equity Research Agent powered by BeliefState MCP & x402 ($0.02/call)",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "beliefstate-credit-agent": "./src/credit-memo.mjs"
+  },
+  "scripts": {
+    "memo": "node src/credit-memo.mjs",
+    "credibility": "node src/credit-memo.mjs --mode credibility",
+    "dispersion": "node src/credit-memo.mjs --mode dispersion"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "keywords": [
+    "private-credit",
+    "bdc",
+    "sec-filings",
+    "mcp",
+    "x402",
+    "financial-ai",
+    "equity-research",
+    "investment-committee",
+    "claude-code",
+    "cursor"
+  ],
+  "homepage": "https://beliefstate.ai/credit",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Antcolombo/beliefstate-credit-agent.git"
+  }
+}
