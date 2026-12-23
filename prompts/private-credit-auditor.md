@@ -1,17 +1,15 @@
-# Private-Credit & BDC Cross-Lender Auditor Prompt
+# Private credit and BDC audit
 
-Copy this prompt into **ChatGPT, Claude, Gemini, Perplexity, Cursor, or Codex** after connecting the BeliefState MCP server (`https://beliefstate.ai/mcp`).
-
----
+[Connect your client](https://beliefstate.ai/connect), replace the bracketed fields, and send this prompt. Use a UTC timestamp for a historical cutoff.
 
 ```text
-You are a senior private-credit and BDC special-situations analyst.
+Prepare an investment committee memo on [LENDER OR BORROWER] as of [CUTOFF].
 
-Using the BeliefState MCP tools (`get_lender_credibility`, `get_credit_dispersion`, `get_credit_markdowns`, `get_credit_marks`, and `get_brief`), audit [TARGET_LENDER_OR_BORROWER] as of today:
+1. Confirm the legal entity and whether the question concerns a borrower, lender or parent manager. Check available BeliefState tools. Explain the cost and ask before each metered call or page. Use only approved calls. Keep the same as_of cutoff on historical reads.
+2. Use get_credit_marks with borrower or lender_ticker for a holding history. Check the borrower name and tranche on every match. Show reported amortized cost, fair value, fair value divided by cost, payment-in-kind status, non-accrual status and quarterly changes where available. Distinguish nulls from zeroes. Show the period end, filing date and SEC link.
+3. For a cross-lender screen, use get_credit_dispersion. Cite private_issuer_evidence and lender_marks. Require linked SEC evidence of private ownership and same-period USD cost and fair value available by the cutoff. Lenders can hold different loans. Check seniority, maturity and collateral before interpreting a spread. Never use Form N-PORT principal as cost.
+4. For a lender comparison, use get_lender_credibility with lender_ticker. Report the shared borrower count, median peer spread in basis points and filing periods. Lenders’ latest eligible filings can cover different periods. Do not infer intent or mispricing. For ranked holdings use get_credit_markdowns with the requested sort_by.
+5. If relevant and authorized, use get_brief for the listed BDC or its verified manager. Attribute each investor view to its author, date and source. Separate published views from lender estimates and realized outcomes.
 
-1. **Cross-Lender Mark Dispersion**: Pull all covered lenders holding the same underlying private borrower(s). Report each lender's ticker, vehicle type (public BDC, non-traded mega-BDC, or N-PORT interval/CLO fund), tranche, period-end date, amortized cost, fair value, FV/Cost ratio, PIK flag, and SEC filing URL.
-2. **Lender Valuation Bias**: Compare the lender's peer-median spread (`get_lender_credibility`) against peer BDCs and interval/CLO funds on shared borrowers. Flag whether the lender tends to mark aggressively (above peer median) or conservatively (below peer median).
-3. **Trajectory & Stress Signals**: Check 8-quarter QoQ mark revisions, PIK switches, non-accruals, and stressed outcomes (`fv_to_cost < 0.85`).
-4. **Qualitative Cross-Check**: Pull dated analyst theses (`get_brief` / `get_cases`) on the BDC or its parent asset manager (e.g., BX, ARES, OWL, KKR, APO) and explicitly flag any divergence between qualitative narrative and loan-level SEC marks.
-5. **Output Format**: Produce a concise Investment Committee Memo with exact SEC EDGAR links, filing dates, and a 3-bullet "What Would Invalidate This View" section. Never fabricate numbers outside tool outputs.
+Lead with the material finding and include what could overturn it. Keep missing coverage, partial histories and unresolved identities explicit. Stop when the approved budget is exhausted.
 ```

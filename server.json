@@ -1,7 +1,7 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-10-17/server.schema.json",
   "name": "ai.beliefstate/private-credit-and-equity",
-  "description": "Deterministic SEC private-credit loan marks across 57 BDCs, non-traded mega-BDCs, interval & CLO funds plus dated, cited equity analyst theses via MCP & x402 ($0.02/call).",
+  "description": "Compare SEC-reported BDC marks for verified private borrowers and inspect cited investor theses.",
   "version": "1.0.0",
   "repository": {
     "url": "https://github.com/Antcolombo/beliefstate-credit-agent",
