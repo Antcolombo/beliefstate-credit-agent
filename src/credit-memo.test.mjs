@@ -22,7 +22,13 @@ const mark = {
 const mock = `
   globalThis.fetch = async (url, options) => {
     console.error(JSON.stringify({url, ...options}));
-    return Response.json(JSON.parse(process.env.BODY), {status: Number(process.env.STATUS)});
+    const status = Number(process.env.STATUS);
+    if (!status) throw new DOMException("fixture-private-error", "TimeoutError");
+    const body = JSON.parse(process.env.BODY);
+    return new Response(typeof body === "string" ? body : JSON.stringify(body), {
+      status,
+      headers: { "BELIEFSTATE-PAYMENT-RECEIPT": "fixture-private-receipt" },
+    });
   };
 `;
 
@@ -61,7 +67,13 @@ test("account memo uses two authenticated GETs and preserves both dates, marks a
   const citation = "source-at-the-end";
   const { status, calls, stdout, stderr } = run(
     ["--borrower", "Sample", "--ticker", "arcc", "--as-of", asOf],
-    { as_of: asOf, marks: [mark], text: "a".repeat(6500), citation },
+    {
+      as_of: asOf,
+      view: "overview",
+      marks: [mark],
+      text: "a".repeat(6500),
+      citation,
+    },
   );
   assert.equal(status, 0, stderr);
   assert.equal(calls.length, 2);
@@ -168,9 +180,86 @@ test("invalid or ambiguous requests never submit payments", () => {
     [["--ticker", "ARCC", "--borrower", "Sample"], wallet],
     [["--mode", "markdowns", "--as-of"], wallet],
     [["--mode", "unknown", "--ticker", "ARCC"], wallet],
+    [["--borrower", "First", "--borrower", "Second"], wallet],
+    [["--borrower", "A"], wallet],
+    [["--borrower", "A".repeat(161)], wallet],
+    [["--ticker", "A".repeat(33)], wallet],
+    [["--ticker", "XKRX:005930"], wallet],
+    [
+      ["--borrower", "Sample", "--ticker", "XKRX:005930"],
+      { BELIEFSTATE_API_KEY: "fixture" },
+    ],
+    [["--ticker", "ARCC", "--as-of", "2026-02-29T00:00:00Z"], wallet],
+    [["--ticker", "ARCC", "--as-of", "2026-01-01T24:00:00Z"], wallet],
+    [["--ticker", "ARCC", "--as-of", "2026-01-01T00:00Z"], wallet],
+    [["--ticker", "ARCC", "--as-of", "2026-01-01T00:00:00+00:00"], wallet],
+    [["--ticker", "ARCC", "--as-of", "9999-01-01T00:00:00Z"], wallet],
+    [
+      ["--borrower", "Sample", "--ticker", "A".repeat(33)],
+      { BELIEFSTATE_API_KEY: "fixture" },
+    ],
   ]) {
     const { status, calls } = run(args, {}, credentials);
     assert.equal(status, 1);
     assert.equal(calls.length, 0);
+  }
+});
+
+test("UTC leap dates retain fractional precision at the borrower and ticker length limits", () => {
+  const cutoff = "2024-02-29T16:00:00.123456Z";
+  const { status, calls } = run(
+    [
+      "--borrower",
+      "B".repeat(160),
+      "--ticker",
+      "A".repeat(32),
+      "--as-of",
+      cutoff,
+    ],
+    { as_of: cutoff, view: "overview", marks: [] },
+  );
+  assert.equal(status, 0);
+  assert.equal(calls.length, 2);
+  for (const call of calls) {
+    assert.equal(new URL(call.url).searchParams.get("as_of"), cutoff);
+  }
+});
+
+test("a signed ticker response needs a dated brief", () => {
+  const result = run(
+    ["--ticker", "ARCC"],
+    { as_of: asOf },
+    { BELIEFSTATE_X402_SIGNATURE: "signed" },
+  );
+  assert.equal(result.status, 1);
+  assert.equal(result.calls.length, 1);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /Do not sign or pay again/);
+});
+
+test("signed requests preserve recovery guidance after transport, decoding and payment failures", () => {
+  for (const [status, body] of [
+    [0, null],
+    [200, "fixture-private-invalid-json"],
+    [200, null],
+    [200, {}],
+    [200, { as_of: asOf }],
+    [503, { error: { code: "payment_pending" } }],
+    [410, { error: { message: "This payment requires a USDC refund" } }],
+  ]) {
+    const result = run(
+      ["--borrower", "Sample"],
+      body,
+      { BELIEFSTATE_X402_SIGNATURE: "signed" },
+      status,
+    );
+    assert.equal(result.status, 1);
+    assert.equal(result.calls.length, 1);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /exact request and original signature/);
+    assert.match(result.stderr, /Do not sign or pay again/);
+    assert.doesNotMatch(result.stderr, /fixture-private/);
+    if (status === 410)
+      assert.match(result.stderr, /does not confirm a refund/);
   }
 });
