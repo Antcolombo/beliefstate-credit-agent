@@ -1,7 +1,7 @@
 # Smithery MCP registry manifest for BeliefState remote Streamable HTTP MCP
 name: beliefstate
 displayName: BeliefState — Private Credit, BDC Marks & Equity Theses
-description: Query 276,000+ SEC Form 10-Q/10-K/N-PORT loan marks across 57 BDCs & credit funds plus cited equity analyst theses with point-in-time as_of safety.
+description: Compare SEC-reported BDC marks for verified private borrowers and inspect cited equity research through account MCP.
 homepage: https://beliefstate.ai/credit
 remote:
   url: https://beliefstate.ai/mcp

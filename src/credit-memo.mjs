@@ -1,88 +1,66 @@
 #!/usr/bin/env node
-/**
- * beliefstate-credit-agent
- *
- * Zero-dependency CLI starter that queries live BeliefState SEC private-credit
- * and equity thesis endpoints to generate a cited Markdown IC Memo.
- *
- * Authentication modes:
- *   1. API key (account / prepaid credits):
- *        export BELIEFSTATE_API_KEY="bsk_..."
- *   2. Accountless x402 ($0.02 USDC on Base per standard call):
- *        Pass a signed PAYMENT-SIGNATURE header via BELIEFSTATE_X402_SIGNATURE,
- *        or run without a key to inspect the live x402 challenge / MCP endpoint.
- *
- * Usage:
- *   node src/credit-memo.mjs --borrower "Pluralsight"
- *   node src/credit-memo.mjs --ticker ARCC
- *   node src/credit-memo.mjs --mode credibility
- *   node src/credit-memo.mjs --mode dispersion --limit 15
- */
 
-const BASE_URL = (
-  process.env.BELIEFSTATE_BASE_URL || "https://beliefstate.ai"
-).replace(/\/$/, "");
-const API_KEY = process.env.BELIEFSTATE_API_KEY?.trim() || "";
-const X402_SIG = process.env.BELIEFSTATE_X402_SIGNATURE?.trim() || "";
+const BASE_URL = process.env.BELIEFSTATE_BASE_URL || "https://beliefstate.ai";
+const API_KEY = process.env.BELIEFSTATE_API_KEY?.trim();
+const X402_SIG = process.env.BELIEFSTATE_X402_SIGNATURE?.trim();
 
 function parseArgs(argv) {
-  const args = {
-    mode: "memo",
-    ticker: "",
-    borrower: "",
-    limit: 15,
-    asOf: "",
-  };
-  for (let i = 0; i < argv.length; i++) {
+  const args = { mode: "memo", limit: 15 };
+  for (let i = 0; i < argv.length; i += 2) {
     const flag = argv[i];
-    const next = argv[i + 1];
-    if (flag === "--mode" && next) {
-      args.mode = next;
-      i++;
-    } else if (flag === "--ticker" && next) {
-      args.ticker = next.toUpperCase();
-      i++;
-    } else if (flag === "--borrower" && next) {
-      args.borrower = next;
-      i++;
-    } else if (flag === "--limit" && next) {
-      args.limit = Math.max(1, Math.min(50, Number(next) || 15));
-      i++;
-    } else if (flag === "--as-of" && next) {
-      args.asOf = next;
-      i++;
-    } else if (flag === "--help" || flag === "-h") {
-      printUsage();
-      process.exit(0);
+    const value = argv[i + 1]?.trim();
+    if (
+      !["--mode", "--ticker", "--borrower", "--limit", "--as-of"].includes(
+        flag,
+      ) ||
+      !value ||
+      value.startsWith("--")
+    ) {
+      throw new Error(`Invalid argument ${flag}. See --help.`);
     }
+    args[flag.slice(2)] = value;
+  }
+  args.limit = Number(args.limit);
+  if (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 100) {
+    throw new Error("--limit must be an integer from 1 to 100.");
+  }
+  if (args.ticker) args.ticker = args.ticker.toUpperCase();
+  if (!["memo", "credibility", "dispersion", "markdowns"].includes(args.mode)) {
+    throw new Error("Unknown mode. See --help.");
+  }
+  if (args.mode !== "memo" && (args.borrower || args.ticker)) {
+    throw new Error("Use --borrower and --ticker only in memo mode.");
+  }
+  if (API_KEY && X402_SIG) {
+    throw new Error("Use an API key or an x402 signature, never both.");
+  }
+  if (!API_KEY && args.borrower && args.ticker) {
+    throw new Error("Request each wallet operation separately.");
   }
   return args;
 }
 
 function printUsage() {
-  console.log(`BeliefState Private-Credit & Equity IC Memo Starter
+  console.log(`BeliefState private credit and equity memo
 
-Usage:
   node src/credit-memo.mjs --borrower "Pluralsight"
   node src/credit-memo.mjs --ticker ARCC
-  node src/credit-memo.mjs --mode credibility [--limit 20]
-  node src/credit-memo.mjs --mode dispersion [--limit 15]
-  node src/credit-memo.mjs --mode markdowns [--limit 15]
+  node src/credit-memo.mjs --mode credibility|dispersion|markdowns
 
-Environment:
-  BELIEFSTATE_API_KEY          Bearer token from https://beliefstate.ai/connect
-  BELIEFSTATE_X402_SIGNATURE   Optional x402 PAYMENT-SIGNATURE header ($0.02 USDC on Base)
+Use --as-of with a UTC timestamp and --limit 1–100 for credit rows (default 15).
+Combining --borrower and --ticker makes two account requests.
+
+  BELIEFSTATE_API_KEY          Account GET requests with a Bearer API key
+  BELIEFSTATE_X402_SIGNATURE   Signed PAYMENT-SIGNATURE for one exact wallet POST
   BELIEFSTATE_BASE_URL         Defaults to https://beliefstate.ai
-`);
+
+Without either credential, request an x402 quote only.`);
 }
 
 function fmtUsd(value) {
-  if (value === null || value === undefined || !Number.isFinite(Number(value))) {
-    return "—";
-  }
-  const n = Number(value);
-  const abs = Math.abs(n);
-  const sign = n < 0 ? "-" : "";
+  if (!Number.isFinite(value)) return "—";
+  const abs = Math.abs(value);
+  const sign = value < 0 ? "-" : "";
   if (abs >= 1e9) return `${sign}$${(abs / 1e9).toFixed(2)}B`;
   if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(1)}M`;
   if (abs >= 1e3) return `${sign}$${(abs / 1e3).toFixed(0)}K`;
@@ -90,217 +68,250 @@ function fmtUsd(value) {
 }
 
 function fmtPct(ratio) {
-  if (ratio === null || ratio === undefined || !Number.isFinite(Number(ratio))) {
-    return "—";
-  }
-  return `${(Number(ratio) * 100).toFixed(1)}%`;
+  return Number.isFinite(ratio) ? `${(ratio * 100).toFixed(1)}%` : "—";
 }
 
-async function callBeliefState(path, params = {}) {
-  const url = new URL(path, BASE_URL);
-  for (const [k, v] of Object.entries(params)) {
-    if (v !== undefined && v !== null && String(v).length > 0) {
-      url.searchParams.set(k, String(v));
-    }
+async function callBeliefState(path, tool, params) {
+  const url = new URL(API_KEY ? path : `/v1/research/${tool}`, BASE_URL);
+  if (
+    (API_KEY || X402_SIG) &&
+    url.protocol !== "https:" &&
+    !(
+      url.protocol === "http:" &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
+    )
+  ) {
+    throw new Error("Use HTTPS for credentials outside localhost.");
   }
-
-  const headers = {
-    Accept: "application/json",
-    "User-Agent": "beliefstate-credit-agent/1.0.0",
+  const headers = { Accept: "application/json" };
+  const options = {
+    headers,
+    redirect: "error",
+    signal: AbortSignal.timeout(30000),
   };
   if (API_KEY) {
     headers.Authorization = `Bearer ${API_KEY}`;
-  }
-  if (X402_SIG) {
-    headers["PAYMENT-SIGNATURE"] = X402_SIG;
-  }
-
-  const response = await fetch(url, { headers });
-  const costCents = response.headers.get("x-beliefstate-request-cost-cents");
-  const failureChargeable = response.headers.get(
-    "x-beliefstate-failure-chargeable",
-  );
-
-  if (response.status === 401 || response.status === 402) {
-    const body = await response.text();
-    const paymentRequired = response.headers.get("payment-required");
-    console.error(`\nEndpoint: ${url.toString()}`);
-    console.error(
-      `HTTP ${response.status} — Authentication or x402 payment required.`,
-    );
-    if (costCents) {
-      console.error(
-        `Transparent price: $${(Number(costCents) / 100).toFixed(2)} / call (failure chargeable: ${failureChargeable ?? "false"})`,
-      );
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined) url.searchParams.set(key, value);
     }
-    if (paymentRequired) {
-      console.error(`x402 PAYMENT-REQUIRED header detected (Base USDC).`);
-    }
-    console.error(`\nHow to authenticate in 30 seconds:`);
-    console.error(
-      `  1. Account / API Key: https://beliefstate.ai/connect -> export BELIEFSTATE_API_KEY="bsk_..."`,
-    );
-    console.error(
-      `  2. Accountless x402:  https://beliefstate.ai/agent-kits (Base USDC, $0.02/call)`,
-    );
-    console.error(
-      `  3. One-click MCP:     https://beliefstate.ai/mcp (ChatGPT, Claude, Cursor, Codex, Gemini)`,
-    );
-    if (body) {
-      console.error(`\nServer response:\n${body.slice(0, 600)}`);
-    }
-    process.exit(1);
+  } else {
+    options.method = "POST";
+    options.body = JSON.stringify(params);
+    headers["Content-Type"] = "application/json";
+    if (X402_SIG) headers["PAYMENT-SIGNATURE"] = X402_SIG;
   }
 
+  const response = await fetch(url, options);
+  if (!API_KEY && !X402_SIG && response.status === 402) {
+    console.error(`Unsigned quote for POST ${url}\n${options.body}`);
+    console.error(
+      "Verify the quote before signing. See https://docs.beliefstate.ai/guides/x402",
+    );
+    console.log(JSON.stringify(await response.json(), null, 2));
+    process.exitCode = 1;
+    return;
+  }
   if (!response.ok) {
-    const text = await response.text();
+    const guidance = X402_SIG
+      ? "Keep the original request and signature. Check payment status before another purchase."
+      : API_KEY && [401, 402].includes(response.status)
+        ? "Check your API key and available requests at /v1/status."
+        : "Check your arguments and access.";
     throw new Error(
-      `HTTP ${response.status} from ${url.toString()}: ${text.slice(0, 400)}`,
+      `HTTP ${response.status} from ${url.pathname}. ${guidance}`,
     );
   }
-
   return response.json();
 }
 
+function filing(mark) {
+  return `[${mark.filed_at}](${mark.source_url})`;
+}
+
+function report(title, data, headings, rows) {
+  return [
+    `## ${title}`,
+    "",
+    `As of ${data.as_of}`,
+    "",
+    ...(rows.length
+      ? [headings, headings.map(() => "---"), ...rows].map(
+          (row) =>
+            `| ${row
+              .map((cell) =>
+                String(cell ?? "—")
+                  .replaceAll("|", "\\|")
+                  .replace(/\s+/g, " "),
+              )
+              .join(" | ")} |`,
+        )
+      : ["No matching rows for this request."]),
+    "",
+    ...(data.limitations ?? []).map((note) => `- ${note}`),
+  ].join("\n");
+}
+
 function renderCredibility(data) {
-  const lines = [
-    `# BeliefState Lender Credibility Scorecard`,
-    ``,
-    `> Source: SEC Form 10-Q/10-K Schedules of Investments & Form N-PORT filings via BeliefState (\`/v1/credit/credibility\`)`,
-    ``,
-    `| Lender | Vehicle Type | Shared Borrowers | Avg Spread vs. Peer Median | Conservative / Aggressive |`,
-    `| --- | --- | ---: | ---: | --- |`,
-  ];
-  for (const row of data.lenders ?? data.items ?? []) {
-    const spread =
-      row.avg_spread_vs_peer_median_bps ?? row.mean_spread_bps ?? null;
-    const spreadStr =
-      spread !== null
-        ? `${Number(spread) >= 0 ? "+" : ""}${Math.round(Number(spread))} bps`
-        : "—";
-    lines.push(
-      `| **${row.lender_ticker ?? row.ticker ?? "—"}** (${row.lender_name ?? row.legal_name ?? ""}) | ${row.vehicle_type ?? row.exchange ?? "—"} | ${row.shared_borrower_count ?? row.shared_borrowers ?? "—"} | ${spreadStr} | ${row.credibility_stance ?? row.bias_label ?? "—"} |`,
-    );
-  }
-  return lines.join("\n");
+  return report(
+    "BDC lender credibility",
+    data,
+    [
+      "Lender",
+      "Vehicle",
+      "Period",
+      "SEC filing",
+      "Shared borrowers",
+      "Median peer spread (bps)",
+      "Stance",
+    ],
+    data.lenders.map((row) => [
+      row.lender_ticker ?? row.lender_name,
+      row.vehicle_type,
+      row.latest_period_end,
+      `[${row.latest_filed_at}](${row.source_url})`,
+      row.shared_borrower_count,
+      row.median_peer_spread_bps,
+      row.credibility_stance,
+    ]),
+  );
 }
 
 function renderDispersion(data) {
-  const lines = [
-    `# Cross-Lender Private-Credit Mark Dispersion`,
-    ``,
-    `> Borrowers held simultaneously by >= 2 covered SEC-reporting lenders (\`/v1/credit/dispersion\`)`,
-    ``,
-    `| Borrower | Lenders | Min FV/Cost | Max FV/Cost | Spread (bps) | Total Cost |`,
-    `| --- | ---: | ---: | ---: | ---: | ---: |`,
-  ];
-  for (const row of data.items ?? data.borrowers ?? []) {
-    lines.push(
-      `| **${row.borrower_name}** | ${row.lender_count} | ${fmtPct(row.min_fv_to_cost)} | ${fmtPct(row.max_fv_to_cost)} | ${row.dispersion_bps ?? "—"} bps | ${fmtUsd(row.total_amortized_cost_usd)} |`,
-    );
-  }
-  return lines.join("\n");
+  return report(
+    "Cross-lender mark dispersion",
+    data,
+    [
+      "Borrower",
+      "Private issuer evidence",
+      "Period",
+      "Lenders",
+      "Min FV/cost",
+      "Max FV/cost",
+      "Spread (bps)",
+      "Total cost",
+      "SEC filings",
+    ],
+    data.items.map((row) => [
+      row.borrower_name,
+      `[${row.private_issuer_evidence.footnote_id}](${row.private_issuer_evidence.source_url})`,
+      row.private_issuer_evidence.period_end_date,
+      row.lender_count,
+      fmtPct(row.min_fv_to_cost),
+      fmtPct(row.max_fv_to_cost),
+      row.dispersion_bps,
+      fmtUsd(row.total_amortized_cost_usd),
+      row.lender_marks
+        .map(
+          (mark) => `${mark.lender_ticker ?? mark.lender_name} ${filing(mark)}`,
+        )
+        .join(", "),
+    ]),
+  );
 }
 
-function renderMarkdowns(data) {
-  const lines = [
-    `# Largest Private-Credit & BDC Loan Markdowns`,
-    ``,
-    `> Ranked deterministically from latest admitted SEC filings (\`/v1/credit/markdowns\`)`,
-    ``,
-    `| Borrower | Lender | Period | Cost / Par | Fair Value | FV / Cost | Dollar Markdown |`,
-    `| --- | --- | --- | ---: | ---: | ---: | ---: |`,
-  ];
-  for (const row of data.items ?? data.markdowns ?? []) {
-    lines.push(
-      `| **${row.borrower_name}** | ${row.lender_ticker ?? row.lender_name} | ${row.period_end_date ?? "—"} | ${fmtUsd(row.amortized_cost_usd)} | ${fmtUsd(row.fair_value_usd)} | ${fmtPct(row.fv_to_cost_ratio)} | ${fmtUsd(row.unrealized_gain_loss_usd)} |`,
-    );
-  }
-  return lines.join("\n");
+function renderMarks(data, markdowns = false) {
+  const rows = markdowns ? data.rankings : data.marks;
+  return report(
+    markdowns ? "Largest BDC dollar markdowns" : "SEC-reported BDC marks",
+    data,
+    [
+      "Borrower",
+      "Lender",
+      "Tranche",
+      "Period",
+      "Cost",
+      "Fair value",
+      "FV/cost",
+      "Unrealized gain/loss",
+      "PIK",
+      "SEC filing",
+    ],
+    rows.map((row) => [
+      row.borrower_name,
+      row.lender_ticker ?? row.lender_name,
+      row.tranche_label,
+      row.period_end_date,
+      fmtUsd(row.amortized_cost),
+      fmtUsd(row.fair_value),
+      fmtPct(row.fv_to_cost_ratio),
+      fmtUsd(row.unrealized_gain_loss),
+      row.is_pik ? "Yes" : "No",
+      filing(row),
+    ]),
+  );
 }
 
 async function main() {
-  const args = parseArgs(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  if (argv.includes("--help") || argv.includes("-h")) return printUsage();
+  const args = parseArgs(argv);
+  const as_of = args["as-of"];
+  const query = { limit: args.limit, as_of };
 
   if (args.mode === "credibility") {
-    const data = await callBeliefState("/v1/credit/credibility", {
-      limit: args.limit,
-      as_of: args.asOf,
-    });
-    console.log(renderCredibility(data));
+    const data = await callBeliefState(
+      "/v1/credit/credibility",
+      "get_lender_credibility",
+      query,
+    );
+    if (data) console.log(renderCredibility(data));
     return;
   }
-
   if (args.mode === "dispersion") {
-    const data = await callBeliefState("/v1/credit/dispersion", {
-      min_lenders: 2,
-      limit: args.limit,
-      as_of: args.asOf,
-    });
-    console.log(renderDispersion(data));
+    const data = await callBeliefState(
+      "/v1/credit/dispersion",
+      "get_credit_dispersion",
+      {
+        ...query,
+        min_lenders: 2,
+      },
+    );
+    if (data) console.log(renderDispersion(data));
     return;
   }
-
   if (args.mode === "markdowns") {
-    const data = await callBeliefState("/v1/credit/markdowns", {
-      sort_by: "largest_dollar_markdown",
-      limit: args.limit,
-      as_of: args.asOf,
-    });
-    console.log(renderMarkdowns(data));
+    const data = await callBeliefState(
+      "/v1/credit/markdowns",
+      "get_credit_markdowns",
+      {
+        ...query,
+        sort_by: "largest_dollar_markdown",
+      },
+    );
+    if (data) console.log(renderMarks(data, true));
     return;
   }
-
   if (!args.borrower && !args.ticker) {
     printUsage();
-    console.error(
-      "Tip: Pass --borrower <name>, --ticker <symbol>, or --mode credibility|dispersion|markdowns.",
-    );
-    process.exit(1);
+    throw new Error("Choose a borrower, ticker or report mode.");
   }
-
-  const sections = [
-    `# Investment Committee Memo: ${args.borrower || args.ticker}`,
-    ``,
-    `Generated via [BeliefState](https://beliefstate.ai/credit) deterministic SEC & structured thesis API.`,
-    ``,
-  ];
 
   if (args.borrower) {
-    const marks = await callBeliefState("/v1/credit/marks", {
-      borrower: args.borrower,
-      limit: args.limit,
-      as_of: args.asOf,
-    });
-    sections.push(`## SEC Cross-Lender Private-Credit Marks`, ``);
-    sections.push(
-      `| Lender | Tranche | Period | Cost / Par | Fair Value | FV / Cost | PIK | SEC Filing |`,
+    const marks = await callBeliefState(
+      "/v1/credit/marks",
+      "get_credit_marks",
+      {
+        ...query,
+        borrower: args.borrower,
+      },
     );
-    sections.push(`| --- | --- | --- | ---: | ---: | ---: | --- | --- |`);
-    for (const m of marks.marks ?? marks.items ?? []) {
-      sections.push(
-        `| **${m.lender_ticker ?? m.lender_name}** | ${m.tranche_label ?? "—"} | ${m.period_end_date ?? "—"} | ${fmtUsd(m.amortized_cost_usd)} | ${fmtUsd(m.fair_value_usd)} | ${fmtPct(m.fv_to_cost_ratio)} | ${m.is_pik ? "Yes" : "No"} | ${m.source_url ? `[EDGAR](${m.source_url})` : "—"} |`,
-      );
-    }
-    sections.push(``);
+    if (marks) console.log(renderMarks(marks));
   }
-
   if (args.ticker) {
-    const brief = await callBeliefState(
-      `/v1/research/brief/${encodeURIComponent(args.ticker)}`,
-      { as_of: args.asOf },
-    );
-    sections.push(`## Structured Analyst Debate & Risks (${args.ticker})`, ``);
-    sections.push("```json");
-    sections.push(JSON.stringify(brief, null, 2).slice(0, 6000));
-    sections.push("```");
-    sections.push(``);
+    const brief = await callBeliefState("/v1/brief", "get_brief", {
+      ticker: args.ticker,
+      as_of,
+    });
+    if (brief) {
+      console.log(`## Research brief for ${args.ticker}\n`);
+      console.log("```json");
+      console.log(JSON.stringify(brief, null, 2));
+      console.log("```");
+    }
   }
-
-  console.log(sections.join("\n"));
 }
 
 main().catch((err) => {
   console.error(err instanceof Error ? err.message : String(err));
-  process.exit(1);
+  process.exitCode = 1;
 });
